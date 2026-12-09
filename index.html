@@ -124,7 +124,11 @@ td a:hover { text-decoration:underline; }
 .add-row input[type=text]:focus { outline:none; border-color:var(--text2); }
 .add-row input[type=text]::placeholder { color:var(--text3); }
 .add-row .uf { width:52px; flex:none; }
+.category-picker { min-width:0; max-width:100%; padding:4px 6px; border:1px solid var(--border2); border-radius:var(--r-sm); background:var(--bg); color:var(--text2); font:inherit; font-size:12px; }
+.add-row .category-picker { flex:1; min-width:125px; min-height:32px; }
 .category-heading th { padding:8px 12px; text-align:left; background:var(--bg2); color:var(--text2); }
+.category-heading-content { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.category-heading .item-tools { padding:0; }
 .item-tools { display:flex; gap:4px; flex-wrap:wrap; padding:0 8px 5px; }
 .item-tools button { min-height:28px; min-width:30px; padding:2px 6px; border:1px solid var(--border2); border-radius:var(--r-sm); background:var(--bg); color:var(--text2); cursor:pointer; }
 .item-tools button:disabled { opacity:.35; cursor:default; }
@@ -377,8 +381,9 @@ const LIFT_CATEGORIES = ['Молоко', 'Чай', 'Хозка', 'Зерно', '
 const OTHER_CATEGORY = 'Без категории';
 const categoryCollator = new Intl.Collator('ru', { sensitivity:'base' });
 
-function itemCategory(item){
+function itemCategory(sid,item){
   if (item.category) return item.category;
+  if (sid !== 'lift') return OTHER_CATEGORY;
   const name = item.name.toLowerCase();
   if (/молоко|сливки/.test(name)) return 'Молоко';
   if (/сироп/.test(name)) return 'Сиропы';
@@ -388,18 +393,23 @@ function itemCategory(item){
   return OTHER_CATEGORY;
 }
 
-function orderedItems(items, grouped){
+function orderedItems(sid, items, categoryOrder = []){
   return Object.entries(items).sort(([idA,a],[idB,b])=>{
-    if (grouped) {
-      const categoryA = itemCategory(a);
-      const categoryB = itemCategory(b);
-      if (categoryA !== categoryB) {
-        if (categoryA === OTHER_CATEGORY) return 1;
-        if (categoryB === OTHER_CATEGORY) return -1;
-        const difference = categoryCollator.compare(categoryA,categoryB);
-        if (difference) return difference;
-        return categoryA < categoryB ? -1 : 1;
+    const categoryA = itemCategory(sid,a);
+    const categoryB = itemCategory(sid,b);
+    if (categoryA !== categoryB) {
+      const rankA = categoryOrder.indexOf(categoryA);
+      const rankB = categoryOrder.indexOf(categoryB);
+      if (rankA !== rankB) {
+        if (rankA === -1) return 1;
+        if (rankB === -1) return -1;
+        return rankA-rankB;
       }
+      if (categoryA === OTHER_CATEGORY) return 1;
+      if (categoryB === OTHER_CATEGORY) return -1;
+      const difference = categoryCollator.compare(categoryA,categoryB);
+      if (difference) return difference;
+      return categoryA < categoryB ? -1 : 1;
     }
     return (a.order||0)-(b.order||0) || idA.localeCompare(idB);
   });
@@ -442,11 +452,13 @@ function buildAddRow(card, meta){
     <input type="text" id="nn-${meta.id}" placeholder="Новая позиция">
     <input type="text" class="uf" id="nu-${meta.id}" placeholder="шт">
     ${meta.hasLink ? `<input type="text" id="nl-${meta.id}" placeholder="Ссылка">` : ''}
-    ${meta.id === 'lift' ? `<input type="text" id="nc-${meta.id}" list="lift-categories" placeholder="Категория" aria-label="Категория"><datalist id="lift-categories">${LIFT_CATEGORIES.map(category=>`<option value="${category}"></option>`).join('')}</datalist>` : ''}
     <button class="add-btn" onclick="addItem('${meta.id}')">+ Добавить</button>`;
+  const picker = buildCategoryPicker(meta.id,true);
+  picker.id = `nc-${meta.id}`;
+  addRow.insertBefore(picker,addRow.querySelector('.add-btn'));
   card.appendChild(addRow);
   setTimeout(()=>{
-    ['nn-'+meta.id,'nu-'+meta.id,'nl-'+meta.id,'nc-'+meta.id].forEach(id=>{
+    ['nn-'+meta.id,'nu-'+meta.id,'nl-'+meta.id].forEach(id=>{
       const el = document.getElementById(id);
       if (el) el.addEventListener('keydown', e=>{ if(e.key==='Enter') addItem(meta.id); });
     });
@@ -744,18 +756,7 @@ function buildRow(sid, id, item){
     button.onclick = ()=>moveItem(sid,id,direction);
     tools.appendChild(button);
   }
-  if (sid === 'lift') {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = 'Категория';
-    button.onclick = ()=>{
-      const current = itemCategory(state[sid].items[id]);
-      const value = prompt(`Категория позиции. Можно указать свою или выбрать по названию: ${LIFT_CATEGORIES.join(', ')}.`, current === OTHER_CATEGORY ? '' : current);
-      if (value === null) return;
-      commitField(sid,id,'category',normalizeCategory(value)||OTHER_CATEGORY);
-    };
-    tools.appendChild(button);
-  }
+  tools.appendChild(buildCategoryPicker(sid,false, category=>commitField(sid,id,'category',category)));
   tdName.appendChild(tools);
 
   tr.append(tdName, tdUnit, tdQty, tdDel);
@@ -763,55 +764,144 @@ function buildRow(sid, id, item){
   return tr;
 }
 
-function normalizeCategory(value){
-  const category = value.trim().replace(/\s+/g,' ');
-  const existing = [...LIFT_CATEGORIES, OTHER_CATEGORY, ...Object.values(state.lift.items).map(itemCategory)];
-  return existing.find(name=>categoryCollator.compare(name,category) === 0) || category;
+function availableCategories(sid){
+  const section = state[sid];
+  const defaults = sid === 'lift' ? LIFT_CATEGORIES : [];
+  const names = new Set([...defaults, ...(section?.categoryOrder||[]), ...Object.values(section?.items||{}).map(item=>itemCategory(sid,item))]);
+  names.delete(OTHER_CATEGORY);
+  return [...names].sort(categoryCollator.compare).concat(OTHER_CATEGORY);
+}
+
+function fillCategoryPicker(picker,categories,current){
+  const choices = current && !categories.includes(current) ? [...categories,current] : categories;
+  const signature = JSON.stringify(choices);
+  if (picker.dataset.choices !== signature) {
+    picker.replaceChildren();
+    if (picker.dataset.autoLabel) picker.add(new Option(picker.dataset.autoLabel,''));
+    choices.forEach(category=>picker.add(new Option(category,`category:${category}`)));
+    picker.add(new Option('+ Создать категорию','new'));
+    picker.dataset.choices = signature;
+  }
+  picker.value = current ? `category:${current}` : '';
+  picker.dataset.selected = current;
+}
+
+function buildCategoryPicker(sid,isAddPicker,onChange){
+  const picker = document.createElement('select');
+  picker.className = 'category-picker';
+  if (isAddPicker) picker.dataset.autoLabel = sid === 'lift' ? 'Категория автоматически' : 'Выбрать категорию';
+  picker.setAttribute('aria-label','Категория позиции');
+  if (isAddPicker) fillCategoryPicker(picker,availableCategories(sid),'');
+  picker.addEventListener('change', ()=>{
+    const choices = availableCategories(sid);
+    let category = picker.value.slice('category:'.length);
+    if (picker.value === 'new') {
+      const name = prompt('Название новой категории')?.trim().replace(/\s+/g,' ');
+      if (!name) {
+        fillCategoryPicker(picker,choices,picker.dataset.selected);
+        return;
+      }
+      category = choices.find(existing=>categoryCollator.compare(existing,name) === 0) || name;
+    }
+    fillCategoryPicker(picker,choices,category);
+    if (onChange) onChange(category);
+  });
+  return picker;
 }
 
 function refreshItemOrder(sid){
   const tbody = document.getElementById(`tbody-${sid}`);
-  const grouped = sid === 'lift';
   const rows = new Map(Array.from(tbody.querySelectorAll('tr[data-id]'),row=>[row.dataset.id,row]));
-  const headings = new Map(Array.from(tbody.querySelectorAll('.category-heading'),row=>[row.textContent,row]));
-  const entries = orderedItems(state[sid].items,grouped);
+  const headings = new Map(Array.from(tbody.querySelectorAll('.category-heading'),row=>[row.dataset.category,row]));
+  const entries = orderedItems(sid,state[sid].items,state[sid].categoryOrder);
+  const grouped = sid === 'lift' || entries.some(([,item])=>itemCategory(sid,item) !== OTHER_CATEGORY);
+  const categories = availableCategories(sid);
+  const addPicker = document.getElementById(`nc-${sid}`);
+  if (addPicker) fillCategoryPicker(addPicker,categories,addPicker.dataset.selected);
+  const visibleHeadings = [];
   let cursor = tbody.firstElementChild;
   let previousCategory;
   entries.forEach(([id,item],index)=>{
     const row = rows.get(id);
     if (!row) return;
-    const category = grouped ? itemCategory(item) : '';
+    const category = itemCategory(sid,item);
+    fillCategoryPicker(row.querySelector('.category-picker'),categories,category);
     if (grouped && category !== previousCategory) {
       let heading = headings.get(category);
       if (!heading) {
         heading = document.createElement('tr');
         heading.className = 'category-heading';
+        heading.dataset.category = category;
         const cell = document.createElement('th');
         cell.colSpan = tbody.closest('.editing-list') ? 4 : 3;
-        cell.textContent = category;
+        const content = document.createElement('div');
+        content.className = 'category-heading-content';
+        const label = document.createElement('span');
+        label.textContent = category;
+        const tools = document.createElement('span');
+        tools.className = 'item-tools';
+        for (const [direction,symbol,description] of [[-1,'↑','выше'],[1,'↓','ниже']]) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = symbol;
+          button.title = `Переместить категорию «${category}» ${description}`;
+          button.setAttribute('aria-label',button.title);
+          button.onclick = ()=>moveCategory(sid,category,direction);
+          tools.appendChild(button);
+        }
+        content.append(label,tools);
+        cell.appendChild(content);
         heading.appendChild(cell);
       }
+      visibleHeadings.push(heading);
       headings.delete(category);
       if (heading !== cursor) tbody.insertBefore(heading,cursor);
       cursor = heading.nextElementSibling;
     }
     row.querySelector('[data-direction="-1"]').disabled = index === 0 || category !== previousCategory;
     const nextItem = entries[index+1]?.[1];
-    row.querySelector('[data-direction="1"]').disabled = !nextItem || (grouped && category !== itemCategory(nextItem));
+    row.querySelector('[data-direction="1"]').disabled = !nextItem || category !== itemCategory(sid,nextItem);
     if (row !== cursor) tbody.insertBefore(row,cursor);
     cursor = row.nextElementSibling;
     previousCategory = category;
+  });
+  visibleHeadings.forEach((heading,index)=>{
+    const [up,down] = heading.querySelectorAll('button');
+    up.disabled = index === 0;
+    down.disabled = index === visibleHeadings.length-1;
   });
   headings.forEach(row=>row.remove());
   filterRows(sid,document.getElementById(`search-${sid}`).value);
 }
 
+function moveCategory(sid,category,direction){
+  const section = state[sid];
+  const reorder = savedOrder=>{
+    const previous = Array.isArray(savedOrder) ? savedOrder : [];
+    const categories = [...new Set(orderedItems(sid,section.items,previous).map(([,item])=>itemCategory(sid,item)))];
+    const from = categories.indexOf(category);
+    const to = from+direction;
+    if (from < 0 || to < 0 || to >= categories.length) return;
+    [categories[from],categories[to]] = [categories[to],categories[from]];
+    return categories.concat(previous.filter(name=>!categories.includes(name)));
+  };
+  if (SYNC_CONFIGURED) {
+    sectionRefs[sid].settingsRef.child('categoryOrder').transaction(reorder)
+      .catch(()=>alert('Не удалось сохранить порядок категорий.'));
+  } else {
+    const categories = reorder(section.categoryOrder);
+    if (!categories) return;
+    section.categoryOrder = categories;
+    refreshItemOrder(sid);
+    saveLocal();
+  }
+}
+
 function moveItem(sid,id,direction){
-  const grouped = sid === 'lift';
   const reorder = items=>{
     if (!items?.[id]) return;
-    const category = grouped ? itemCategory(items[id]) : '';
-    const entries = orderedItems(items,grouped).filter(([,item])=>!grouped || itemCategory(item) === category);
+    const category = itemCategory(sid,items[id]);
+    const entries = orderedItems(sid,items).filter(([,item])=>itemCategory(sid,item) === category);
     const from = entries.findIndex(([key])=>key === id);
     const to = from+direction;
     if (!entries[to]) return;
@@ -833,7 +923,7 @@ function upsertRow(sid, id){
   const tbody = document.getElementById(`tbody-${sid}`);
   if (!tbody) return;
   let tr = tbody.querySelector(`tr[data-id="${id}"]`);
-  const category = sid === 'lift' ? itemCategory(item) : '';
+  const category = itemCategory(sid,item);
   const reorder = !tr || tr.dataset.order !== String(item.order) || tr.dataset.category !== category;
   if (!tr) {
     tr = buildRow(sid, id, item);
@@ -921,15 +1011,22 @@ function attachSectionData(sid){
   itemsRef.on('child_changed', snap=>{ state[sid].items[snap.key]=snap.val(); upsertRow(sid, snap.key); });
   itemsRef.on('child_removed', snap=>{ delete state[sid].items[snap.key]; removeRow(sid, snap.key); });
 
-  if (meta && meta.hasDeadline) {
-    settingsRef.on('value', snap=>{
-      const v = snap.val();
-      state[sid].deadlineTime = (v && v.deadlineTime) || '16:00';
-      const inp = document.getElementById(`deadline-${sid}`);
-      if (inp && document.activeElement !== inp) inp.value = state[sid].deadlineTime;
-    });
+  settingsRef.on('value', snap=>{
+    const v = snap.val();
+    state[sid].deadlineTime = v?.deadlineTime || '16:00';
+    const inp = document.getElementById(`deadline-${sid}`);
+    if (inp && document.activeElement !== inp) inp.value = state[sid].deadlineTime;
+    const order = Array.isArray(v?.categoryOrder) ? v.categoryOrder : [];
+    if (JSON.stringify(state[sid].categoryOrder) !== JSON.stringify(order)) {
+      state[sid].categoryOrder = order;
+      refreshItemOrder(sid);
+    }
+  });
+  if (meta?.hasDeadline) {
     settingsRef.once('value').then(snap=>{
-      if (!snap.exists()) settingsRef.set({ deadlineTime:'16:00' });
+      if (!snap.exists()) {
+        settingsRef.child('deadlineTime').transaction(time=>time === null ? '16:00' : undefined);
+      }
     });
   }
 }
@@ -986,7 +1083,7 @@ function commitField(sid, id, field, value){
   state[sid].items[id][field] = value;
   if (SYNC_CONFIGURED) sectionRefs[sid].itemsRef.child(id).child(field).set(value);
   else saveLocal();
-  if (sid === 'lift' && (field === 'category' || field === 'name')) upsertRow(sid,id);
+  if (field === 'category' || (sid === 'lift' && field === 'name')) upsertRow(sid,id);
 }
 
 function addItem(sid){
@@ -998,7 +1095,7 @@ function addItem(sid){
   if (!name) { nameEl.focus(); return; }
   const unit = unitEl.value.trim() || 'шт';
   const link = linkEl ? linkEl.value.trim() : '';
-  const category = categoryEl ? normalizeCategory(categoryEl.value) : '';
+  const category = categoryEl?.dataset.selected || '';
   const order = Object.values(state[sid].items).reduce((m,i)=>Math.max(m,i.order||0),0)+1;
   const item = { name, unit, qty:'', order, ...(link?{link}:{}), ...(category?{category}:{}) };
 
@@ -1012,7 +1109,7 @@ function addItem(sid){
     saveLocal();
   }
   nameEl.value=''; unitEl.value=''; if (linkEl) linkEl.value='';
-  if (categoryEl) categoryEl.value='';
+  if (categoryEl) fillCategoryPicker(categoryEl,availableCategories(sid),'');
 }
 
 function removeItem(sid, id){
@@ -1042,7 +1139,7 @@ function onDeadlineChange(sid){
 
 function buildCopyText(sid){
   const meta = sectionMeta(sid);
-  const items = orderedItems(state[sid].items,sid === 'lift').map(([,item])=>item);
+  const items = orderedItems(sid,state[sid].items,state[sid].categoryOrder).map(([,item])=>item);
   let lines;
   let count = 0;
 
