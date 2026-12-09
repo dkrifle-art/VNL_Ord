@@ -83,10 +83,12 @@ body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-se
 .copy-btn.ok { color:var(--green); border-color:var(--green); background:#f0fdf4; }
 .clear-btn:active { color:var(--danger); border-color:var(--danger); }
 
-.search-row { padding:10px 14px; border-bottom:1px solid var(--border); background:var(--bg); }
-.search-input { width:100%; font-size:13px; padding:7px 10px; border:1px solid var(--border2); border-radius:var(--r-sm); background:var(--bg2); color:var(--text); font-family:inherit; }
+.search-row { display:flex; align-items:center; gap:8px; padding:10px 14px; border-bottom:1px solid var(--border); background:var(--bg); }
+.search-input { flex:1; min-width:0; font-size:13px; padding:7px 10px; border:1px solid var(--border2); border-radius:var(--r-sm); background:var(--bg2); color:var(--text); font-family:inherit; }
 .search-input:focus { outline:none; border-color:var(--text2); }
 .search-input::placeholder { color:var(--text3); }
+.list-edit-btn { min-height:32px; padding:4px 9px; border:1px solid var(--border2); border-radius:var(--r-sm); background:var(--bg); color:var(--text2); font:inherit; font-size:12px; white-space:nowrap; cursor:pointer; }
+.list-edit-btn[aria-pressed="true"] { background:var(--bg2); color:var(--text); border-color:var(--text2); }
 
 .deadline-row { display:flex; align-items:center; gap:8px; padding:10px 14px; border-bottom:1px solid var(--border); background:var(--bg2); }
 .deadline-row label { font-size:12px; color:var(--text2); }
@@ -126,6 +128,7 @@ td a:hover { text-decoration:underline; }
 .item-tools { display:flex; gap:4px; flex-wrap:wrap; padding:0 8px 5px; }
 .item-tools button { min-height:28px; min-width:30px; padding:2px 6px; border:1px solid var(--border2); border-radius:var(--r-sm); background:var(--bg); color:var(--text2); cursor:pointer; }
 .item-tools button:disabled { opacity:.35; cursor:default; }
+.card:not(.editing-list) :is(.item-tools, .th-del, .td-del, .add-row) { display:none; }
 .add-btn { padding:8px 13px; border:1px solid var(--border2); border-radius:var(--r-sm); background:var(--bg); color:var(--text); font-size:12.5px; font-weight:500; cursor:pointer; white-space:nowrap; flex-shrink:0; font-family:inherit; transition:background .13s; -webkit-tap-highlight-color:transparent; }
 .add-btn:active { background:var(--bg3); }
 
@@ -489,7 +492,16 @@ function buildSectionDOM(meta){
 
   const searchRow = document.createElement('div');
   searchRow.className = 'search-row';
-  searchRow.innerHTML = `<input type="text" class="search-input" id="search-${meta.id}" placeholder="Поиск по названию...">`;
+  searchRow.innerHTML = `
+    <input type="text" class="search-input" id="search-${meta.id}" placeholder="Поиск по названию...">
+    <button type="button" class="list-edit-btn" aria-pressed="false">Править список</button>`;
+  const editListButton = searchRow.querySelector('.list-edit-btn');
+  editListButton.addEventListener('click', ()=>{
+    const editing = card.classList.toggle('editing-list');
+    editListButton.setAttribute('aria-pressed', String(editing));
+    editListButton.textContent = editing ? 'Готово' : 'Править список';
+    card.querySelectorAll('.category-heading th').forEach(cell=>{ cell.colSpan = editing ? 4 : 3; });
+  });
   card.appendChild(searchRow);
 
   if (meta.hasDeadline) {
@@ -775,7 +787,7 @@ function refreshItemOrder(sid){
         heading = document.createElement('tr');
         heading.className = 'category-heading';
         const cell = document.createElement('th');
-        cell.colSpan = 4;
+        cell.colSpan = tbody.closest('.editing-list') ? 4 : 3;
         cell.textContent = category;
         heading.appendChild(cell);
       }
