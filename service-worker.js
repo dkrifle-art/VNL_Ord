@@ -1,4 +1,4 @@
-const CACHE = 'vnl-orders-v3';
+const CACHE = 'vnl-orders-v4';
 const ASSETS = [
   './',
   './index.html',

@@ -122,6 +122,10 @@ td a:hover { text-decoration:underline; }
 .add-row input[type=text]:focus { outline:none; border-color:var(--text2); }
 .add-row input[type=text]::placeholder { color:var(--text3); }
 .add-row .uf { width:52px; flex:none; }
+.category-heading th { padding:8px 12px; text-align:left; background:var(--bg2); color:var(--text2); }
+.item-tools { display:flex; gap:4px; flex-wrap:wrap; padding:0 8px 5px; }
+.item-tools button { min-height:28px; min-width:30px; padding:2px 6px; border:1px solid var(--border2); border-radius:var(--r-sm); background:var(--bg); color:var(--text2); cursor:pointer; }
+.item-tools button:disabled { opacity:.35; cursor:default; }
 .add-btn { padding:8px 13px; border:1px solid var(--border2); border-radius:var(--r-sm); background:var(--bg); color:var(--text); font-size:12.5px; font-weight:500; cursor:pointer; white-space:nowrap; flex-shrink:0; font-family:inherit; transition:background .13s; -webkit-tap-highlight-color:transparent; }
 .add-btn:active { background:var(--bg3); }
 
@@ -366,6 +370,38 @@ const DEFAULT_ITEMS = {
   ]
 };
 
+const LIFT_CATEGORIES = ['Молоко', 'Чай', 'Хозка', 'Зерно', 'Сиропы'];
+const OTHER_CATEGORY = 'Без категории';
+const categoryCollator = new Intl.Collator('ru', { sensitivity:'base' });
+
+function itemCategory(item){
+  if (item.category) return item.category;
+  const name = item.name.toLowerCase();
+  if (/молоко|сливки/.test(name)) return 'Молоко';
+  if (/сироп/.test(name)) return 'Сиропы';
+  if (/зерно|зернов|кофе в з[её]рнах/.test(name)) return 'Зерно';
+  if (/трубочки|мешалки|салфетки|подставки|стакан|крышки|турка/.test(name)) return 'Хозка';
+  if (/чай|матча/.test(name) || DEFAULT_ITEMS.s3.some(([label])=>label.toLowerCase() === name)) return 'Чай';
+  return OTHER_CATEGORY;
+}
+
+function orderedItems(items, grouped){
+  return Object.entries(items).sort(([idA,a],[idB,b])=>{
+    if (grouped) {
+      const categoryA = itemCategory(a);
+      const categoryB = itemCategory(b);
+      if (categoryA !== categoryB) {
+        if (categoryA === OTHER_CATEGORY) return 1;
+        if (categoryB === OTHER_CATEGORY) return -1;
+        const difference = categoryCollator.compare(categoryA,categoryB);
+        if (difference) return difference;
+        return categoryA < categoryB ? -1 : 1;
+      }
+    }
+    return (a.order||0)-(b.order||0) || idA.localeCompare(idB);
+  });
+}
+
 function pad(n){ return String(n).padStart(3,'0'); }
 function seedSectionItems(sid){
   const obj = {};
@@ -403,10 +439,11 @@ function buildAddRow(card, meta){
     <input type="text" id="nn-${meta.id}" placeholder="Новая позиция">
     <input type="text" class="uf" id="nu-${meta.id}" placeholder="шт">
     ${meta.hasLink ? `<input type="text" id="nl-${meta.id}" placeholder="Ссылка">` : ''}
+    ${meta.id === 'lift' ? `<input type="text" id="nc-${meta.id}" list="lift-categories" placeholder="Категория" aria-label="Категория"><datalist id="lift-categories">${LIFT_CATEGORIES.map(category=>`<option value="${category}"></option>`).join('')}</datalist>` : ''}
     <button class="add-btn" onclick="addItem('${meta.id}')">+ Добавить</button>`;
   card.appendChild(addRow);
   setTimeout(()=>{
-    ['nn-'+meta.id,'nu-'+meta.id,'nl-'+meta.id].forEach(id=>{
+    ['nn-'+meta.id,'nu-'+meta.id,'nl-'+meta.id,'nc-'+meta.id].forEach(id=>{
       const el = document.getElementById(id);
       if (el) el.addEventListener('keydown', e=>{ if(e.key==='Enter') addItem(meta.id); });
     });
@@ -527,11 +564,20 @@ function filterRows(sid, query){
   const tbody = document.getElementById(`tbody-${sid}`);
   if (!tbody) return;
   let anyVisible = false;
+  let heading = null;
   Array.from(tbody.children).forEach(tr=>{
+    if (tr.classList.contains('category-heading')) {
+      heading = tr;
+      heading.hidden = true;
+      return;
+    }
     const nameInp = tr.querySelector('.f-name');
     const match = !q || (nameInp && nameInp.value.toLowerCase().includes(q));
     tr.style.display = match ? '' : 'none';
-    if (match) anyVisible = true;
+    if (match) {
+      anyVisible = true;
+      if (heading) heading.hidden = false;
+    }
   });
   const emptyEl = document.getElementById(`empty-${sid}`);
   if (emptyEl) emptyEl.style.display = (q && !anyVisible) ? 'block' : 'none';
@@ -674,15 +720,99 @@ function buildRow(sid, id, item){
   dBtn.onclick = ()=> removeItem(sid,id);
   tdDel.appendChild(dBtn);
 
+  const tools = document.createElement('div');
+  tools.className = 'item-tools';
+  for (const [direction, symbol, label] of [[-1,'↑','Переместить выше'],[1,'↓','Переместить ниже']]) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.direction = direction;
+    button.textContent = symbol;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.onclick = ()=>moveItem(sid,id,direction);
+    tools.appendChild(button);
+  }
+  if (sid === 'lift') {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Категория';
+    button.onclick = ()=>{
+      const current = itemCategory(state[sid].items[id]);
+      const value = prompt(`Категория позиции. Можно указать свою или выбрать по названию: ${LIFT_CATEGORIES.join(', ')}.`, current === OTHER_CATEGORY ? '' : current);
+      if (value === null) return;
+      commitField(sid,id,'category',normalizeCategory(value)||OTHER_CATEGORY);
+    };
+    tools.appendChild(button);
+  }
+  tdName.appendChild(tools);
+
   tr.append(tdName, tdUnit, tdQty, tdDel);
   updateQtyHighlight(tr, item.qty);
   return tr;
 }
 
-function insertSorted(tbody, tr, order){
-  const rows = Array.from(tbody.children);
-  const next = rows.find(r => Number(r.dataset.order) > order);
-  if (next) tbody.insertBefore(tr, next); else tbody.appendChild(tr);
+function normalizeCategory(value){
+  const category = value.trim().replace(/\s+/g,' ');
+  const existing = [...LIFT_CATEGORIES, OTHER_CATEGORY, ...Object.values(state.lift.items).map(itemCategory)];
+  return existing.find(name=>categoryCollator.compare(name,category) === 0) || category;
+}
+
+function refreshItemOrder(sid){
+  const tbody = document.getElementById(`tbody-${sid}`);
+  const grouped = sid === 'lift';
+  const rows = new Map(Array.from(tbody.querySelectorAll('tr[data-id]'),row=>[row.dataset.id,row]));
+  const headings = new Map(Array.from(tbody.querySelectorAll('.category-heading'),row=>[row.textContent,row]));
+  const entries = orderedItems(state[sid].items,grouped);
+  let cursor = tbody.firstElementChild;
+  let previousCategory;
+  entries.forEach(([id,item],index)=>{
+    const row = rows.get(id);
+    if (!row) return;
+    const category = grouped ? itemCategory(item) : '';
+    if (grouped && category !== previousCategory) {
+      let heading = headings.get(category);
+      if (!heading) {
+        heading = document.createElement('tr');
+        heading.className = 'category-heading';
+        const cell = document.createElement('th');
+        cell.colSpan = 4;
+        cell.textContent = category;
+        heading.appendChild(cell);
+      }
+      headings.delete(category);
+      if (heading !== cursor) tbody.insertBefore(heading,cursor);
+      cursor = heading.nextElementSibling;
+    }
+    row.querySelector('[data-direction="-1"]').disabled = index === 0 || category !== previousCategory;
+    const nextItem = entries[index+1]?.[1];
+    row.querySelector('[data-direction="1"]').disabled = !nextItem || (grouped && category !== itemCategory(nextItem));
+    if (row !== cursor) tbody.insertBefore(row,cursor);
+    cursor = row.nextElementSibling;
+    previousCategory = category;
+  });
+  headings.forEach(row=>row.remove());
+  filterRows(sid,document.getElementById(`search-${sid}`).value);
+}
+
+function moveItem(sid,id,direction){
+  const grouped = sid === 'lift';
+  const reorder = items=>{
+    if (!items?.[id]) return;
+    const category = grouped ? itemCategory(items[id]) : '';
+    const entries = orderedItems(items,grouped).filter(([,item])=>!grouped || itemCategory(item) === category);
+    const from = entries.findIndex(([key])=>key === id);
+    const to = from+direction;
+    if (!entries[to]) return;
+    [entries[from],entries[to]] = [entries[to],entries[from]];
+    entries.forEach(([,item],index)=>{ item.order = index; });
+    return items;
+  };
+  if (SYNC_CONFIGURED) {
+    sectionRefs[sid].itemsRef.transaction(reorder).catch(()=>alert('Не удалось сохранить порядок позиций.'));
+  } else if (reorder(state[sid].items)) {
+    refreshItemOrder(sid);
+    saveLocal();
+  }
 }
 
 function upsertRow(sid, id){
@@ -691,9 +821,11 @@ function upsertRow(sid, id){
   const tbody = document.getElementById(`tbody-${sid}`);
   if (!tbody) return;
   let tr = tbody.querySelector(`tr[data-id="${id}"]`);
+  const category = sid === 'lift' ? itemCategory(item) : '';
+  const reorder = !tr || tr.dataset.order !== String(item.order) || tr.dataset.category !== category;
   if (!tr) {
     tr = buildRow(sid, id, item);
-    insertSorted(tbody, tr, item.order);
+    tbody.appendChild(tr);
   } else {
     tr.dataset.order = item.order;
     const nameInp = tr.querySelector('.f-name');
@@ -704,6 +836,9 @@ function upsertRow(sid, id){
     if (document.activeElement !== qtyInp) qtyInp.value = item.qty || '';
     updateQtyHighlight(tr, item.qty);
   }
+  tr.dataset.category = category;
+  if (reorder) refreshItemOrder(sid);
+  else filterRows(sid,document.getElementById(`search-${sid}`).value);
   updateProgress(sid);
 }
 
@@ -711,6 +846,7 @@ function removeRow(sid, id){
   const tbody = document.getElementById(`tbody-${sid}`);
   const tr = tbody && tbody.querySelector(`tr[data-id="${id}"]`);
   if (tr) tr.remove();
+  if (tbody) refreshItemOrder(sid);
   updateProgress(sid);
 }
 
@@ -739,8 +875,9 @@ function loadLocal(){
     } else {
       state[meta.id] = { items: DEFAULT_ITEMS[meta.id] ? seedSectionItems(meta.id) : {}, deadlineTime:'16:00', history:[] };
     }
-    const orders = Object.values(state[meta.id].items).map(i=>i.order||0);
-    localCounters[meta.id] = orders.length ? Math.max(...orders)+1 : 1000;
+    localCounters[meta.id] = Object.keys(state[meta.id].items).reduce((next,id)=>{
+      return /^u\d+$/.test(id) ? Math.max(next,Number(id.slice(1))+1) : next;
+    },1000);
     Object.keys(state[meta.id].items).forEach(id=> upsertRow(meta.id, id));
     if (meta.hasDeadline) {
       const inp = document.getElementById(`deadline-${meta.id}`);
@@ -837,28 +974,33 @@ function commitField(sid, id, field, value){
   state[sid].items[id][field] = value;
   if (SYNC_CONFIGURED) sectionRefs[sid].itemsRef.child(id).child(field).set(value);
   else saveLocal();
+  if (sid === 'lift' && (field === 'category' || field === 'name')) upsertRow(sid,id);
 }
 
 function addItem(sid){
   const nameEl = document.getElementById(`nn-${sid}`);
   const unitEl = document.getElementById(`nu-${sid}`);
   const linkEl = document.getElementById(`nl-${sid}`);
+  const categoryEl = document.getElementById(`nc-${sid}`);
   const name = nameEl.value.trim();
   if (!name) { nameEl.focus(); return; }
   const unit = unitEl.value.trim() || 'шт';
   const link = linkEl ? linkEl.value.trim() : '';
+  const category = categoryEl ? normalizeCategory(categoryEl.value) : '';
+  const order = Object.values(state[sid].items).reduce((m,i)=>Math.max(m,i.order||0),0)+1;
+  const item = { name, unit, qty:'', order, ...(link?{link}:{}), ...(category?{category}:{}) };
 
   if (SYNC_CONFIGURED) {
-    const order = Object.values(state[sid].items).reduce((m,i)=>Math.max(m,i.order||0),0)+1;
     const newRef = sectionRefs[sid].itemsRef.push();
-    newRef.set({ name, unit, qty:'', order, ...(link?{link}:{}) });
+    newRef.set(item);
   } else {
     const id = 'u'+(localCounters[sid]++);
-    state[sid].items[id] = { name, unit, qty:'', order: localCounters[sid], ...(link?{link}:{}) };
+    state[sid].items[id] = item;
     upsertRow(sid, id);
     saveLocal();
   }
   nameEl.value=''; unitEl.value=''; if (linkEl) linkEl.value='';
+  if (categoryEl) categoryEl.value='';
 }
 
 function removeItem(sid, id){
@@ -888,7 +1030,7 @@ function onDeadlineChange(sid){
 
 function buildCopyText(sid){
   const meta = sectionMeta(sid);
-  const items = Object.values(state[sid].items).sort((a,b)=>a.order-b.order);
+  const items = orderedItems(state[sid].items,sid === 'lift').map(([,item])=>item);
   let lines;
   let count = 0;
 
